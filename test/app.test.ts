@@ -13,7 +13,7 @@ const sign = (sub: string, o: { aud?: string; exp?: string } = {}) =>
 
 type Row = SyncRecord & { uid: string };
 function fakeDb() {
-  const rows: Row[] = [], seen = new Set<string>(); let rev = 0;
+  const rows: Row[] = [], seen = new Set<string>(); let rev = 0; let downloads: any = {};
   const uid = (t: string) => t.split('|')[0];
   const db: Db = {
     async push(t, ms) {
@@ -30,6 +30,8 @@ function fakeDb() {
     },
     async pull(t, since, limit) { return rows.filter(r => r.uid === uid(t) && r.rev > since).sort((a, b) => a.rev - b.rev).slice(0, limit).map(({ uid: _u, ...r }) => r); },
     async status(t) { const mine = rows.filter(r => r.uid === uid(t)); return { records: mine.length, rev: Math.max(0, ...mine.map(r => r.rev)) }; },
+    async getDownloads() { return downloads; },
+    async setDownloads(d) { downloads = d; },
     async deleteUser(id) { for (let i = rows.length - 1; i >= 0; i--) if (rows[i].uid === id) rows.splice(i, 1); },
   };
   return db;
@@ -40,6 +42,7 @@ async function boot() {
   // Token the fake db sees = "<userId>|<jwt>" so it can scope rows; the app itself only ever trusts the verified JWT `sub`.
   const app = createApp({
     db: { ...db, push: (t, m) => db.push(t, m), },
+    adminIds: new Set(['boss']),
     verify: async tok => { const { payload } = await jwtVerify(tok.split('|').pop()!, jwks, { issuer: 'https://x.supabase.co/auth/v1', audience: 'authenticated' }); return { id: payload.sub!, email: payload.email as string }; },
   });
   const srv = app.listen(0); const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
@@ -136,5 +139,22 @@ test('DELETE /v1/me removes the account data', async () => {
   await s.call('POST', '/v1/sync/push', 'alice', { mutations: [put('m-me-000001', 'k', { a: 1 })] });
   assert.equal((await s.call('DELETE', '/v1/me', 'alice')).status, 204);
   assert.equal((await s.call('GET', '/v1/sync/status', 'alice')).body.records, 0);
+  s.close();
+});
+
+test('downloads: public read, admin-only write with validation', async () => {
+  const s = await boot();
+  assert.deepEqual((await s.call('GET', '/v1/public/downloads')).body, {});                       // no auth needed
+  const good = { ios: { url: 'https://drive.google.com/x', version: '1.1.0', sha256: 'a'.repeat(64) } };
+  assert.equal((await s.call('PUT', '/v1/admin/downloads', 'alice', good)).status, 403);          // signed in but not an admin
+  assert.equal((await s.call('PUT', '/v1/admin/downloads', undefined, good)).status, 401);
+  assert.equal((await s.call('PUT', '/v1/admin/downloads', 'boss', { ios: { url: 'http://insecure.example', version: '1' } })).status, 400);   // https only
+  assert.equal((await s.call('PUT', '/v1/admin/downloads', 'boss', { ios: { url: 'javascript:alert(1)', version: '1' } })).status, 400);
+  assert.equal((await s.call('PUT', '/v1/admin/downloads', 'boss', { ...good, extra: 1 })).status, 400);
+  assert.equal((await s.call('PUT', '/v1/admin/downloads', 'boss', good)).status, 200);
+  assert.equal((await s.call('GET', '/v1/public/downloads')).body.ios.version, '1.1.0');
+  assert.equal((await s.call('GET', '/v1/admin/me', 'boss')).body.admin, true);
+  assert.equal((await s.call('GET', '/v1/admin/me', 'alice')).body.admin, false);
+  const pre = await fetch(s.base + '/v1/admin/downloads', { method: 'OPTIONS' }); assert.equal(pre.status, 204);   // CORS preflight for the admin page
   s.close();
 });

@@ -14,6 +14,16 @@ const Mutation = z.object({
 const Push = z.object({ mutations: z.array(Mutation).min(1).max(200) }).strict();
 const Pull = z.object({ since: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(500).default(200) });
 
+const Entry = z.object({
+  url: z.string().url().max(500).refine(u => u.startsWith('https://'), 'https only'),
+  version: z.string().min(1).max(60),
+  size: z.string().max(30).optional(),
+  sha256: z.string().regex(/^[0-9a-fA-F]{64}$/).optional(),
+  notes: z.array(z.string().max(200)).max(10).optional(),
+}).strict();
+const Downloads = z.object({ ios: Entry.optional(), android: Entry.optional() }).strict();
+export type DownloadsIn = z.infer<typeof Downloads>;
+
 export type MutationIn = z.infer<typeof Mutation>;
 export interface SyncRecord { kind: string; key: string; data: unknown; deleted: boolean; rev: number }
 export interface Db {
@@ -21,17 +31,33 @@ export interface Db {
   pull(token: string, since: number, limit: number): Promise<SyncRecord[]>;
   status(token: string): Promise<{ records: number; rev: number }>;
   deleteUser(id: string): Promise<void>;
+  getDownloads(): Promise<DownloadsIn>;
+  setDownloads(d: DownloadsIn): Promise<void>;
 }
-export interface Deps { verify(token: string): Promise<{ id: string; email?: string }>; db: Db }
+export interface Deps { verify(token: string): Promise<{ id: string; email?: string }>; db: Db; adminIds?: Set<string> }
 type Authed = Request & { user: { id: string; email?: string }; token: string };
 
-export function createApp({ verify, db }: Deps) {
+export function createApp({ verify, db, adminIds = new Set() }: Deps) {
   const app = express();
   app.disable('x-powered-by');
   app.use(helmet());
   app.use(express.json({ limit: '512kb' }));
 
+  // Browser clients (website, admin page) send a Bearer token, never cookies, so open CORS is safe; auth is enforced per route.
+  app.use((req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'authorization, content-type');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, POST, DELETE, OPTIONS');
+    if (req.method === 'OPTIONS') { res.status(204).end(); return; }
+    next();
+  });
+
   app.get('/health', (_req, res) => { res.json({ ok: true }); });
+
+  // Public: download links the website and apps show. Falls back to {} if nothing is configured yet.
+  app.get('/v1/public/downloads', (_req, res, next) => {
+    db.getDownloads().then(d => { res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300'); res.json(d); }).catch(() => { res.setHeader('Cache-Control', 'no-store'); res.json({}); void next; });
+  });
 
   // Every /v1 route: validate the Supabase access token; identity comes only from the token.
   app.use('/v1', async (req, res, next) => {
@@ -54,6 +80,13 @@ export function createApp({ verify, db }: Deps) {
     const q = Pull.safeParse(req.query); if (!q.success) { res.status(400).json({ error: 'invalid_request' }); return; }
     const records = await db.pull(req.token, q.data.since, q.data.limit);
     res.json({ records, cursor: records.length ? records[records.length - 1].rev : q.data.since, more: records.length === q.data.limit });
+  }));
+  // Admin (user ids allow-listed server-side via ADMIN_USER_IDS; email is NOT trusted because beta sign-up needs no confirmation).
+  app.get('/v1/admin/me', wrap(async (req, res) => { res.json({ id: req.user.id, admin: adminIds.has(req.user.id) }); }));
+  app.put('/v1/admin/downloads', wrap(async (req, res) => {
+    if (!adminIds.has(req.user.id)) { res.status(403).json({ error: 'forbidden' }); return; }
+    const p = Downloads.safeParse(req.body); if (!p.success) { res.status(400).json({ error: 'invalid_request' }); return; }
+    await db.setDownloads(p.data); res.json(p.data);
   }));
   app.get('/v1/sync/status', wrap(async (req, res) => { res.json(await db.status(req.token)); }));
 

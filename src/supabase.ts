@@ -5,6 +5,7 @@ import type { Db, Deps } from './app.js';
 const need = (k: string) => { const v = process.env[k]; if (!v) throw new Error(`Missing env ${k}`); return v; };
 const asUser = (token: string) => createClient(need('SUPABASE_URL'), need('SUPABASE_PUBLISHABLE_KEY'), {
   global: { headers: { Authorization: `Bearer ${token}` } }, auth: { persistSession: false, autoRefreshToken: false } });   // RLS stays enforced
+const adminClient = () => createClient(need('SUPABASE_URL'), need('SUPABASE_SECRET_KEY'), { auth: { persistSession: false, autoRefreshToken: false } });
 const fail = (e: { message?: string } | null) => { if (e) throw new Error('db_error'); };
 
 export function realDeps(): Deps {
@@ -21,6 +22,13 @@ export function realDeps(): Deps {
       fail(n.error); fail(r.error);
       return { records: n.count ?? 0, rev: (r.data?.[0] as { rev: number } | undefined)?.rev ?? 0 };
     },
+    async getDownloads() {
+      const { data, error } = await adminClient().from('app_config').select('value').eq('key', 'downloads').maybeSingle(); fail(error);
+      return (data?.value ?? {}) as never;
+    },
+    async setDownloads(d) {
+      const { error } = await adminClient().from('app_config').upsert({ key: 'downloads', value: d, updated_at: new Date().toISOString() }); fail(error);
+    },
     async deleteUser(id) {   // the only privileged call; secret key never leaves the server
       const admin = createClient(need('SUPABASE_URL'), need('SUPABASE_SECRET_KEY'), { auth: { persistSession: false, autoRefreshToken: false } });
       const { error } = await admin.auth.admin.deleteUser(id); fail(error);
@@ -28,6 +36,7 @@ export function realDeps(): Deps {
   };
   return {
     db,
+    adminIds: new Set((process.env.ADMIN_USER_IDS ?? '').split(',').map(x => x.trim()).filter(Boolean)),
     async verify(token) {
       const { payload } = await jwtVerify(token, jwks, { issuer: `${need('SUPABASE_URL')}/auth/v1`, audience: 'authenticated' });
       if (!payload.sub) throw new Error('no_sub');
