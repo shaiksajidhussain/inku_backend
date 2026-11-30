@@ -36,6 +36,7 @@ export function realDeps(): Deps {
   };
   return {
     db,
+    publicConfig: { supabaseUrl: need('SUPABASE_URL'), publishableKey: need('SUPABASE_PUBLISHABLE_KEY') },
     adminIds: new Set((process.env.ADMIN_USER_IDS ?? '').split(',').map(x => x.trim()).filter(Boolean)),
     async verify(token) {
       const { payload } = await jwtVerify(token, jwks, { issuer: `${need('SUPABASE_URL')}/auth/v1`, audience: 'authenticated' });

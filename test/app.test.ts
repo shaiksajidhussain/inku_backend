@@ -42,7 +42,7 @@ async function boot() {
   // Token the fake db sees = "<userId>|<jwt>" so it can scope rows; the app itself only ever trusts the verified JWT `sub`.
   const app = createApp({
     db: { ...db, push: (t, m) => db.push(t, m), },
-    adminIds: new Set(['boss']),
+    adminIds: new Set(['boss']), publicConfig: { supabaseUrl: 'https://x.supabase.co', publishableKey: 'sb_publishable_test' },
     verify: async tok => { const { payload } = await jwtVerify(tok.split('|').pop()!, jwks, { issuer: 'https://x.supabase.co/auth/v1', audience: 'authenticated' }); return { id: payload.sub!, email: payload.email as string }; },
   });
   const srv = app.listen(0); const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
@@ -157,4 +157,9 @@ test('downloads: public read, admin-only write with validation', async () => {
   assert.equal((await s.call('GET', '/v1/admin/me', 'alice')).body.admin, false);
   const pre = await fetch(s.base + '/v1/admin/downloads', { method: 'OPTIONS' }); assert.equal(pre.status, 204);   // CORS preflight for the admin page
   s.close();
+});
+
+test('public config exposes only the URL and publishable key', async () => {
+  const s = await boot(); const r = await s.call('GET', '/v1/public/config'); assert.equal(r.status, 200);
+  assert.deepEqual(Object.keys(r.body).sort(), ['publishableKey', 'supabaseUrl']); s.close();
 });

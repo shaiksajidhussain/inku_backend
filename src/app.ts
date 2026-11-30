@@ -34,10 +34,10 @@ export interface Db {
   getDownloads(): Promise<DownloadsIn>;
   setDownloads(d: DownloadsIn): Promise<void>;
 }
-export interface Deps { verify(token: string): Promise<{ id: string; email?: string }>; db: Db; adminIds?: Set<string> }
+export interface Deps { verify(token: string): Promise<{ id: string; email?: string }>; db: Db; adminIds?: Set<string>; publicConfig?: { supabaseUrl: string; publishableKey: string } }
 type Authed = Request & { user: { id: string; email?: string }; token: string };
 
-export function createApp({ verify, db, adminIds = new Set() }: Deps) {
+export function createApp({ verify, db, adminIds = new Set(), publicConfig }: Deps) {
   const app = express();
   app.disable('x-powered-by');
   app.use(helmet());
@@ -53,6 +53,9 @@ export function createApp({ verify, db, adminIds = new Set() }: Deps) {
   });
 
   app.get('/health', (_req, res) => { res.json({ ok: true }); });
+
+  // Public client config for the website admin page. The publishable key is public by design (RLS + this API enforce access); the secret key is never exposed.
+  app.get('/v1/public/config', (_req, res) => { if (!publicConfig?.publishableKey) { res.status(404).json({ error: 'not_configured' }); return; } res.setHeader('Cache-Control', 'public, max-age=300'); res.json(publicConfig); });
 
   // Public: download links the website and apps show. Falls back to {} if nothing is configured yet.
   app.get('/v1/public/downloads', (_req, res, next) => {
