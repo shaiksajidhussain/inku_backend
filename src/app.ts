@@ -17,7 +17,7 @@ const Pull = z.object({ since: z.coerce.number().int().min(0).default(0), limit:
 export type MutationIn = z.infer<typeof Mutation>;
 export interface SyncRecord { kind: string; key: string; data: unknown; deleted: boolean; rev: number }
 export interface Db {
-  push(token: string, mutations: MutationIn[]): Promise<{ applied: string[]; duplicate: string[]; conflicts: unknown[] }>;
+  push(token: string, mutations: MutationIn[]): Promise<{ applied: string[]; duplicate: string[]; conflicts: unknown[]; revs?: Record<string, number> }>;
   pull(token: string, since: number, limit: number): Promise<SyncRecord[]>;
   status(token: string): Promise<{ records: number; rev: number }>;
   deleteUser(id: string): Promise<void>;

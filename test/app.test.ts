@@ -17,16 +17,16 @@ function fakeDb() {
   const uid = (t: string) => t.split('|')[0];
   const db: Db = {
     async push(t, ms) {
-      const u = uid(t), applied: string[] = [], duplicate: string[] = [], conflicts: unknown[] = [];
+      const u = uid(t), applied: string[] = [], duplicate: string[] = [], conflicts: unknown[] = [], revs: Record<string, number> = {};
       for (const m of ms) {
         if (seen.has(`${u}/${m.id}`)) { duplicate.push(m.id); continue; } seen.add(`${u}/${m.id}`);
         const cur = rows.find(r => r.uid === u && r.kind === m.kind && r.key === m.key);
         if (cur && m.baseRev !== undefined && m.baseRev < cur.rev) { conflicts.push({ id: m.id, ...cur }); continue; }
         const next = { uid: u, kind: m.kind, key: m.key, data: m.op === 'delete' ? {} : m.data ?? {}, deleted: m.op === 'delete', rev: ++rev };
         if (cur) Object.assign(cur, next); else rows.push(next);
-        applied.push(m.id);
+        applied.push(m.id); revs[m.id] = rev;
       }
-      return { applied, duplicate, conflicts };
+      return { applied, duplicate, conflicts, revs };
     },
     async pull(t, since, limit) { return rows.filter(r => r.uid === uid(t) && r.rev > since).sort((a, b) => a.rev - b.rev).slice(0, limit).map(({ uid: _u, ...r }) => r); },
     async status(t) { const mine = rows.filter(r => r.uid === uid(t)); return { records: mine.length, rev: Math.max(0, ...mine.map(r => r.rev)) }; },

@@ -42,7 +42,7 @@ language plpgsql security definer set search_path = '' as $$
 declare
   uid uuid := (select auth.uid());
   m jsonb; cur public.sync_records; head bigint;
-  applied text[] := '{}'; dup text[] := '{}'; conflicts jsonb := '[]'::jsonb;
+  applied text[] := '{}'; dup text[] := '{}'; conflicts jsonb := '[]'::jsonb; revs jsonb := '{}'::jsonb;
 begin
   if uid is null then raise exception 'not authenticated' using errcode = '28000'; end if;
   if jsonb_typeof(mutations) <> 'array' or jsonb_array_length(mutations) > 200 then raise exception 'bad batch'; end if;
@@ -63,11 +63,11 @@ begin
     insert into public.sync_records (user_id, kind, key, data, deleted, rev)
       values (uid, m->>'kind', m->>'key', case when m->>'op' = 'delete' then '{}'::jsonb else coalesce(m->'data', '{}'::jsonb) end, m->>'op' = 'delete', head)
     on conflict (user_id, kind, key) do update set data = excluded.data, deleted = excluded.deleted, rev = excluded.rev, updated_at = now();
-    applied := applied || (m->>'id');
+    applied := applied || (m->>'id'); revs := revs || jsonb_build_object(m->>'id', head);
   end loop;
 
   update public.sync_heads set rev = head where user_id = uid;
-  return jsonb_build_object('applied', to_jsonb(applied), 'duplicate', to_jsonb(dup), 'conflicts', conflicts, 'rev', head);
+  return jsonb_build_object('applied', to_jsonb(applied), 'duplicate', to_jsonb(dup), 'conflicts', conflicts, 'revs', revs, 'rev', head);
 end $$;
 revoke all on function public.sync_push(jsonb) from public, anon;
 grant execute on function public.sync_push(jsonb) to authenticated;
