@@ -1,0 +1,37 @@
+import { createClient } from '@supabase/supabase-js';
+import { createRemoteJWKSet, jwtVerify } from 'jose';
+import type { Db, Deps } from './app.js';
+
+const need = (k: string) => { const v = process.env[k]; if (!v) throw new Error(`Missing env ${k}`); return v; };
+const asUser = (token: string) => createClient(need('SUPABASE_URL'), need('SUPABASE_PUBLISHABLE_KEY'), {
+  global: { headers: { Authorization: `Bearer ${token}` } }, auth: { persistSession: false, autoRefreshToken: false } });   // RLS stays enforced
+const fail = (e: { message?: string } | null) => { if (e) throw new Error('db_error'); };
+
+export function realDeps(): Deps {
+  const jwks = createRemoteJWKSet(new URL(need('SUPABASE_JWKS_URL')));
+  const db: Db = {
+    async push(token, mutations) { const { data, error } = await asUser(token).rpc('sync_push', { mutations }); fail(error); return data; },
+    async pull(token, since, limit) {
+      const { data, error } = await asUser(token).from('sync_records').select('kind,key,data,deleted,rev').gt('rev', since).order('rev').limit(limit); fail(error);
+      return (data ?? []) as never;
+    },
+    async status(token) {
+      const c = asUser(token);
+      const [n, r] = await Promise.all([c.from('sync_records').select('*', { count: 'exact', head: true }), c.from('sync_records').select('rev').order('rev', { ascending: false }).limit(1)]);
+      fail(n.error); fail(r.error);
+      return { records: n.count ?? 0, rev: (r.data?.[0] as { rev: number } | undefined)?.rev ?? 0 };
+    },
+    async deleteUser(id) {   // the only privileged call; secret key never leaves the server
+      const admin = createClient(need('SUPABASE_URL'), need('SUPABASE_SECRET_KEY'), { auth: { persistSession: false, autoRefreshToken: false } });
+      const { error } = await admin.auth.admin.deleteUser(id); fail(error);
+    },
+  };
+  return {
+    db,
+    async verify(token) {
+      const { payload } = await jwtVerify(token, jwks, { issuer: `${need('SUPABASE_URL')}/auth/v1`, audience: 'authenticated' });
+      if (!payload.sub) throw new Error('no_sub');
+      return { id: payload.sub, email: typeof payload.email === 'string' ? payload.email : undefined };
+    },
+  };
+}
