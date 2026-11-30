@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "tsx watch src/local.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test test/*.test.ts"
+    "test": "tsx --test test/app.test.ts",
+    "test:live": "tsx --test test/live.test.ts"
   },
   "engines": {
     "node": ">=20"
