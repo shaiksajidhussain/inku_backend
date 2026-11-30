@@ -8,7 +8,7 @@ const asUser = (token: string) => createClient(need('SUPABASE_URL'), need('SUPAB
 const fail = (e: { message?: string } | null) => { if (e) throw new Error('db_error'); };
 
 export function realDeps(): Deps {
-  const jwks = createRemoteJWKSet(new URL(need('SUPABASE_JWKS_URL')));
+  const jwks = createRemoteJWKSet(new URL(process.env.SUPABASE_JWKS_URL || `${need('SUPABASE_URL')}/auth/v1/.well-known/jwks.json`));
   const db: Db = {
     async push(token, mutations) { const { data, error } = await asUser(token).rpc('sync_push', { mutations }); fail(error); return data; },
     async pull(token, since, limit) {
