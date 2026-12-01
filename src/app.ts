@@ -2,7 +2,7 @@ import express, { NextFunction, Request, Response } from 'express';
 import helmet from 'helmet';
 import { z } from 'zod';
 
-export const KINDS = ['library', 'progress', 'read', 'history', 'bookmark', 'category'] as const;
+export const KINDS = ['library', 'progress', 'read', 'history', 'bookmark', 'category', 'repository', 'extension'] as const;
 const Mutation = z.object({
   id: z.string().min(8).max(64),
   kind: z.enum(KINDS),
