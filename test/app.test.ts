@@ -13,7 +13,7 @@ const sign = (sub: string, o: { aud?: string; exp?: string } = {}) =>
 
 type Row = SyncRecord & { uid: string };
 function fakeDb() {
-  const rows: Row[] = [], seen = new Set<string>(); let rev = 0; let downloads: any = {};
+  const rows: Row[] = [], seen = new Set<string>(); let rev = 0; const downloads: Record<string, any> = {};
   const uid = (t: string) => t.split('|')[0];
   const db: Db = {
     async push(t, ms) {
@@ -30,8 +30,8 @@ function fakeDb() {
     },
     async pull(t, since, limit) { return rows.filter(r => r.uid === uid(t) && r.rev > since).sort((a, b) => a.rev - b.rev).slice(0, limit).map(({ uid: _u, ...r }) => r); },
     async status(t) { const mine = rows.filter(r => r.uid === uid(t)); return { records: mine.length, rev: Math.max(0, ...mine.map(r => r.rev)) }; },
-    async getDownloads() { return downloads; },
-    async setDownloads(d) { downloads = d; },
+    async getDownloads(app) { return downloads[app] ?? {}; },
+    async setDownloads(app, d) { downloads[app] = d; },
     async deleteUser(id) { for (let i = rows.length - 1; i >= 0; i--) if (rows[i].uid === id) rows.splice(i, 1); },
   };
   return db;
@@ -156,6 +156,22 @@ test('downloads: public read, admin-only write with validation', async () => {
   assert.equal((await s.call('GET', '/v1/admin/me', 'boss')).body.admin, true);
   assert.equal((await s.call('GET', '/v1/admin/me', 'alice')).body.admin, false);
   const pre = await fetch(s.base + '/v1/admin/downloads', { method: 'OPTIONS' }); assert.equal(pre.status, 204);   // CORS preflight for the admin page
+  s.close();
+});
+
+test('downloads: VELORA has its own links, kept apart from INKU\'s', async () => {
+  const s = await boot();
+  const inku = { ios: { url: 'https://example.com/inku.ipa', version: '1.1.0' } };
+  const velora = { ios: { url: 'https://example.com/velora.ipa', version: '1.0.2' }, android: { url: 'https://example.com/velora.apk', version: '1.0.0', size: '45 MB' } };
+  assert.equal((await s.call('PUT', '/v1/admin/downloads', 'boss', inku)).status, 200);
+  assert.deepEqual((await s.call('GET', '/v1/public/downloads?app=velora')).body, { app: 'velora' }); // nothing set for VELORA yet
+  assert.equal((await s.call('PUT', '/v1/admin/downloads?app=velora', 'alice', velora)).status, 403);
+  assert.equal((await s.call('PUT', '/v1/admin/downloads?app=velora', 'boss', velora)).status, 200);
+  assert.equal((await s.call('GET', '/v1/public/downloads?app=velora')).body.android.size, '45 MB');
+  assert.deepEqual((await s.call('GET', '/v1/public/downloads')).body, inku);                       // INKU untouched, same shape
+  assert.equal((await s.call('GET', '/v1/public/downloads?app=inku')).body.ios.version, '1.1.0');
+  assert.equal((await s.call('GET', '/v1/public/downloads?app=nope')).status, 400);
+  assert.equal((await s.call('PUT', '/v1/admin/downloads?app=nope', 'boss', velora)).status, 400);
   s.close();
 });
 

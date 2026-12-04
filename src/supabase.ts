@@ -1,10 +1,12 @@
 import { createClient } from '@supabase/supabase-js';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
-import type { Db, Deps } from './app.js';
+import type { AppId, Db, Deps } from './app.js';
 
 const need = (k: string) => { const v = process.env[k]; if (!v) throw new Error(`Missing env ${k}`); return v; };
 const asUser = (token: string) => createClient(need('SUPABASE_URL'), need('SUPABASE_PUBLISHABLE_KEY'), {
   global: { headers: { Authorization: `Bearer ${token}` } }, auth: { persistSession: false, autoRefreshToken: false } });   // RLS stays enforced
+/** INKU keeps its original row; VELORA's links live beside it. */
+const configKey = (app: AppId) => (app === 'inku' ? 'downloads' : `${app}.downloads`);
 const adminClient = () => createClient(need('SUPABASE_URL'), need('SUPABASE_SECRET_KEY'), { auth: { persistSession: false, autoRefreshToken: false } });
 const fail = (e: { message?: string } | null) => { if (e) throw new Error('db_error'); };
 
@@ -22,12 +24,12 @@ export function realDeps(): Deps {
       fail(n.error); fail(r.error);
       return { records: n.count ?? 0, rev: (r.data?.[0] as { rev: number } | undefined)?.rev ?? 0 };
     },
-    async getDownloads() {
-      const { data, error } = await adminClient().from('app_config').select('value').eq('key', 'downloads').maybeSingle(); fail(error);
+    async getDownloads(app) {
+      const { data, error } = await adminClient().from('app_config').select('value').eq('key', configKey(app)).maybeSingle(); fail(error);
       return (data?.value ?? {}) as never;
     },
-    async setDownloads(d) {
-      const { error } = await adminClient().from('app_config').upsert({ key: 'downloads', value: d, updated_at: new Date().toISOString() }); fail(error);
+    async setDownloads(app, d) {
+      const { error } = await adminClient().from('app_config').upsert({ key: configKey(app), value: d, updated_at: new Date().toISOString() }); fail(error);
     },
     async deleteUser(id) {   // the only privileged call; secret key never leaves the server
       const admin = createClient(need('SUPABASE_URL'), need('SUPABASE_SECRET_KEY'), { auth: { persistSession: false, autoRefreshToken: false } });

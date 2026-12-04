@@ -23,6 +23,10 @@ const Entry = z.object({
 }).strict();
 const Downloads = z.object({ ios: Entry.optional(), android: Entry.optional() }).strict();
 export type DownloadsIn = z.infer<typeof Downloads>;
+/** Which app's download links: INKU's own (the default, unchanged) or VELORA's. */
+export const APPS = ['inku', 'velora'] as const;
+export type AppId = typeof APPS[number];
+const AppQuery = z.object({ app: z.enum(APPS).default('inku') });
 
 export type MutationIn = z.infer<typeof Mutation>;
 export interface SyncRecord { kind: string; key: string; data: unknown; deleted: boolean; rev: number }
@@ -31,8 +35,8 @@ export interface Db {
   pull(token: string, since: number, limit: number): Promise<SyncRecord[]>;
   status(token: string): Promise<{ records: number; rev: number }>;
   deleteUser(id: string): Promise<void>;
-  getDownloads(): Promise<DownloadsIn>;
-  setDownloads(d: DownloadsIn): Promise<void>;
+  getDownloads(app: AppId): Promise<DownloadsIn>;
+  setDownloads(app: AppId, d: DownloadsIn): Promise<void>;
 }
 export interface Deps { verify(token: string): Promise<{ id: string; email?: string }>; db: Db; adminIds?: Set<string>; publicConfig?: { supabaseUrl: string; publishableKey: string } }
 type Authed = Request & { user: { id: string; email?: string }; token: string };
@@ -57,9 +61,11 @@ export function createApp({ verify, db, adminIds = new Set(), publicConfig }: De
   // Public client config for the website admin page. The publishable key is public by design (RLS + this API enforce access); the secret key is never exposed.
   app.get('/v1/public/config', (_req, res) => { if (!publicConfig?.publishableKey) { res.status(404).json({ error: 'not_configured' }); return; } res.setHeader('Cache-Control', 'public, max-age=300'); res.json(publicConfig); });
 
-  // Public: download links the website and apps show. Falls back to {} if nothing is configured yet.
-  app.get('/v1/public/downloads', (_req, res, next) => {
-    db.getDownloads().then(d => { res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300'); res.json(d); }).catch(() => { res.setHeader('Cache-Control', 'no-store'); res.json({}); void next; });
+  // Public: download links the website and apps show (?app=velora for VELORA's). Falls back to {} if nothing is configured yet.
+  app.get('/v1/public/downloads', (req, res, next) => {
+    const q = AppQuery.safeParse(req.query); if (!q.success) { res.status(400).json({ error: 'invalid_request' }); return; }
+    // Another app's answer names the app, so a client can tell it from an API that ignores ?app (INKU's shape is unchanged).
+    db.getDownloads(q.data.app).then(d => { res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300'); res.json(q.data.app === 'inku' ? d : { app: q.data.app, ...d }); }).catch(() => { res.setHeader('Cache-Control', 'no-store'); res.json({}); void next; });
   });
 
   // Every /v1 route: validate the Supabase access token; identity comes only from the token.
@@ -88,8 +94,9 @@ export function createApp({ verify, db, adminIds = new Set(), publicConfig }: De
   app.get('/v1/admin/me', wrap(async (req, res) => { res.json({ id: req.user.id, admin: adminIds.has(req.user.id) }); }));
   app.put('/v1/admin/downloads', wrap(async (req, res) => {
     if (!adminIds.has(req.user.id)) { res.status(403).json({ error: 'forbidden' }); return; }
+    const q = AppQuery.safeParse(req.query); if (!q.success) { res.status(400).json({ error: 'invalid_request' }); return; }
     const p = Downloads.safeParse(req.body); if (!p.success) { res.status(400).json({ error: 'invalid_request' }); return; }
-    await db.setDownloads(p.data); res.json(p.data);
+    await db.setDownloads(q.data.app, p.data); res.json(p.data);
   }));
   app.get('/v1/sync/status', wrap(async (req, res) => { res.json(await db.status(req.token)); }));
 

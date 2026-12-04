@@ -12,9 +12,9 @@ Optional account + sync for INKU. Express + TypeScript on Vercel, Supabase Auth 
 | GET | /v1/sync/pull?since=<rev>&limit=<≤500> | `{records:[{kind,key,data,deleted,rev}],cursor,more}` |
 | GET | /v1/sync/status | `{records,rev}` |
 
-| GET | /v1/public/downloads | public: `{ios?,android?}` each `{url(https),version,size?,sha256?,notes?}` |
+| GET | /v1/public/downloads[?app=inku\|velora] | public: `{ios?,android?}` each `{url(https),version,size?,sha256?,notes?}`; `app` defaults to `inku` |
 | GET | /v1/admin/me | `{id,admin}` |
-| PUT | /v1/admin/downloads | admin only (`ADMIN_USER_IDS` env, comma-separated user ids); body as above |
+| PUT | /v1/admin/downloads[?app=inku\|velora] | admin only (`ADMIN_USER_IDS` env, comma-separated user ids); body as above |
 
 `kind`: library, progress, read, history, bookmark, category. `key` is a stable client id (e.g. `sourceId|mangaId`, `mangaId|chapterKey`). Mutation `id` is idempotent; a stale `baseRev` returns the server record under `conflicts` (client resolves, resends with a new id). Deletes are tombstones.
 
