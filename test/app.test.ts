@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { SignJWT, generateKeyPair, createLocalJWKSet, exportJWK, jwtVerify } from 'jose';
-import { createApp, type Db, type SyncRecord } from '../src/app.js';
+import { createApp, daily, type Db, type EventRow, type SyncRecord } from '../src/app.js';
 
 const { publicKey, privateKey } = await generateKeyPair('ES256');
 const jwks = createLocalJWKSet({ keys: [{ ...(await exportJWK(publicKey)), alg: 'ES256', kid: 'k1' }] });
@@ -13,7 +13,7 @@ const sign = (sub: string, o: { aud?: string; exp?: string } = {}) =>
 
 type Row = SyncRecord & { uid: string };
 function fakeDb() {
-  const rows: Row[] = [], seen = new Set<string>(); let rev = 0; const downloads: Record<string, any> = {};
+  const rows: Row[] = [], seen = new Set<string>(); let rev = 0; const downloads: Record<string, any> = {}; const counts: EventRow[] = [];
   const uid = (t: string) => t.split('|')[0];
   const db: Db = {
     async push(t, ms) {
@@ -32,6 +32,12 @@ function fakeDb() {
     async status(t) { const mine = rows.filter(r => r.uid === uid(t)); return { records: mine.length, rev: Math.max(0, ...mine.map(r => r.rev)) }; },
     async getDownloads(app) { return downloads[app] ?? {}; },
     async setDownloads(app, d) { downloads[app] = d; },
+    async track(app, event) {
+      const day = new Date().toISOString().slice(0, 10), key = `${app}`;
+      const cur = counts.find(r => r.day === day && r.event === event && (r as any).app === key);
+      if (cur) cur.count++; else counts.push({ day, event, count: 1, app: key } as EventRow);
+    },
+    async events(app, _days) { return counts.filter(r => (r as any).app === app); },
     async deleteUser(id) { for (let i = rows.length - 1; i >= 0; i--) if (rows[i].uid === id) rows.splice(i, 1); },
   };
   return db;
@@ -42,7 +48,7 @@ async function boot() {
   // Token the fake db sees = "<userId>|<jwt>" so it can scope rows; the app itself only ever trusts the verified JWT `sub`.
   const app = createApp({
     db: { ...db, push: (t, m) => db.push(t, m), },
-    adminIds: new Set(['boss']), publicConfig: { supabaseUrl: 'https://x.supabase.co', publishableKey: 'sb_publishable_test' },
+    statsKey: 'test-stats-key', adminIds: new Set(['boss']), publicConfig: { supabaseUrl: 'https://x.supabase.co', publishableKey: 'sb_publishable_test' },
     verify: async tok => { const { payload } = await jwtVerify(tok.split('|').pop()!, jwks, { issuer: 'https://x.supabase.co/auth/v1', audience: 'authenticated' }); return { id: payload.sub!, email: payload.email as string }; },
   });
   const srv = app.listen(0); const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
@@ -178,4 +184,34 @@ test('downloads: VELORA has its own links, kept apart from INKU\'s', async () =>
 test('public config exposes only the URL and publishable key', async () => {
   const s = await boot(); const r = await s.call('GET', '/v1/public/config'); assert.equal(r.status, 200);
   assert.deepEqual(Object.keys(r.body).sort(), ['publishableKey', 'supabaseUrl']); s.close();
+});
+
+const statsGet = (base: string, path: string, key?: string) => fetch(base + path, { headers: key ? { 'x-stats-key': key } : {} });
+
+test('track: public, counts only, validated; stats need the shared key and return a zero-filled daily series', async () => {
+  const s = await boot();
+  for (const event of ['view', 'view', 'download_ios', 'download_android', 'download_android']) assert.equal((await s.call('POST', '/v1/public/track', undefined, { app: 'velora', event })).status, 204);
+  await s.call('POST', '/v1/public/track', undefined, { app: 'inku', event: 'view' });
+  assert.equal((await s.call('POST', '/v1/public/track', undefined, { app: 'velora', event: 'purchase' })).status, 400);
+  assert.equal((await s.call('POST', '/v1/public/track', undefined, { app: 'velora', event: 'view', ip: '1.2.3.4' })).status, 400);   // nothing extra is accepted
+  assert.equal((await statsGet(s.base, '/v1/stats?app=velora')).status, 401);
+  assert.equal((await statsGet(s.base, '/v1/stats?app=velora', 'wrong')).status, 401);
+  assert.equal((await s.call('GET', '/v1/stats?app=velora', 'boss')).status, 401);                 // a signed-in admin token is not the key
+  const r = await statsGet(s.base, '/v1/stats?app=velora&days=7', 'test-stats-key'); assert.equal(r.status, 200);
+  const b: any = await r.json();
+  assert.equal(b.series.length, 7);
+  assert.deepEqual(b.totals, { views: 2, downloads: { ios: 1, android: 2, total: 3 } });
+  assert.equal(b.series[6].views, 2); assert.equal(b.series[0].views, 0);                          // today last, earlier days zero
+  assert.equal((await statsGet(s.base, '/v1/stats?app=velora&days=500', 'test-stats-key')).status, 400);
+  const pub = await s.call('GET', '/v1/public/counts?app=velora');                                  // public totals: no key, views only
+  assert.equal(pub.status, 200); assert.deepEqual(Object.keys(pub.body).sort(), ['app', 'since', 'views']); assert.equal(pub.body.views, 2);
+  assert.equal((await s.call('GET', '/v1/public/counts?app=nope')).status, 400);
+  s.close();
+});
+
+test('daily(): oldest first, missing days are zero', () => {
+  const today = new Date(Date.UTC(2026, 11, 7));
+  const out = daily([{ day: '2026-12-06', event: 'view', count: 4 }, { day: '2026-12-07', event: 'download_ios', count: 2 }], 3, today);
+  assert.deepEqual(out.map(d => d.day), ['2026-12-05', '2026-12-06', '2026-12-07']);
+  assert.deepEqual(out.map(d => d.views), [0, 4, 0]); assert.equal(out[2].downloads.total, 2);
 });

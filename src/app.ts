@@ -1,5 +1,6 @@
 import express, { NextFunction, Request, Response } from 'express';
 import helmet from 'helmet';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 
 export const KINDS = ['library', 'progress', 'read', 'history', 'bookmark', 'category', 'repository', 'extension'] as const;
@@ -27,6 +28,26 @@ export type DownloadsIn = z.infer<typeof Downloads>;
 export const APPS = ['inku', 'velora'] as const;
 export type AppId = typeof APPS[number];
 const AppQuery = z.object({ app: z.enum(APPS).default('inku') });
+/** What the websites count: a page view, or a click on a download button. Counts only, nothing about the visitor. */
+export const EVENTS = ['view', 'download_ios', 'download_android'] as const;
+export type EventId = typeof EVENTS[number];
+const Track = z.object({ app: z.enum(APPS), event: z.enum(EVENTS) }).strict();
+const StatsQuery = z.object({ app: z.enum(APPS).default('velora'), days: z.coerce.number().int().min(1).max(90).default(30) });
+export interface EventRow { day: string; event: EventId; count: number }
+export interface DayStat { day: string; views: number; downloads: { ios: number; android: number; total: number } }
+
+/** Daily series for the last `days` UTC days, oldest first, a zero day where nothing was counted. */
+export function daily(rows: EventRow[], days: number, today = new Date()): DayStat[] {
+  const out: DayStat[] = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const day = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - i)).toISOString().slice(0, 10);
+    const n = (e: EventId) => rows.filter(r => r.day === day && r.event === e).reduce((a, r) => a + Number(r.count), 0);
+    const ios = n('download_ios'), android = n('download_android');
+    out.push({ day, views: n('view'), downloads: { ios, android, total: ios + android } });
+  }
+  return out;
+}
+const sameKey = (a: string, b: string) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 
 export type MutationIn = z.infer<typeof Mutation>;
 export interface SyncRecord { kind: string; key: string; data: unknown; deleted: boolean; rev: number }
@@ -37,11 +58,13 @@ export interface Db {
   deleteUser(id: string): Promise<void>;
   getDownloads(app: AppId): Promise<DownloadsIn>;
   setDownloads(app: AppId, d: DownloadsIn): Promise<void>;
+  track(app: AppId, event: EventId): Promise<void>;
+  events(app: AppId, days: number): Promise<EventRow[]>;
 }
-export interface Deps { verify(token: string): Promise<{ id: string; email?: string }>; db: Db; adminIds?: Set<string>; publicConfig?: { supabaseUrl: string; publishableKey: string } }
+export interface Deps { verify(token: string): Promise<{ id: string; email?: string }>; db: Db; adminIds?: Set<string>; publicConfig?: { supabaseUrl: string; publishableKey: string }; statsKey?: string }
 type Authed = Request & { user: { id: string; email?: string }; token: string };
 
-export function createApp({ verify, db, adminIds = new Set(), publicConfig }: Deps) {
+export function createApp({ verify, db, adminIds = new Set(), publicConfig, statsKey }: Deps) {
   const app = express();
   app.disable('x-powered-by');
   app.use(helmet());
@@ -66,6 +89,39 @@ export function createApp({ verify, db, adminIds = new Set(), publicConfig }: De
     const q = AppQuery.safeParse(req.query); if (!q.success) { res.status(400).json({ error: 'invalid_request' }); return; }
     // Another app's answer names the app, so a client can tell it from an API that ignores ?app (INKU's shape is unchanged).
     db.getDownloads(q.data.app).then(d => { res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300'); res.json(q.data.app === 'inku' ? d : { app: q.data.app, ...d }); }).catch(() => { res.setHeader('Cache-Control', 'no-store'); res.json({}); void next; });
+  });
+
+  // Public: the websites count a page view or a download click. Counts only; always answers 204 so a
+  // visitor's page never waits on, or breaks because of, the counter.
+  app.post('/v1/public/track', (req, res) => {
+    const p = Track.safeParse(req.body); if (!p.success) { res.status(400).json({ error: 'invalid_request' }); return; }
+    res.setHeader('Cache-Control', 'no-store');
+    db.track(p.data.app, p.data.event).catch(() => undefined).then(() => { res.status(204).end(); });
+  });
+
+  // Public: how many page views a site has had since counting began, for the number shown on the site.
+  app.get('/v1/public/counts', (req, res) => {
+    const q = AppQuery.safeParse(req.query); if (!q.success) { res.status(400).json({ error: 'invalid_request' }); return; }
+    db.events(q.data.app, 3650).then(rows => {
+      const views = rows.filter(r => r.event === 'view');
+      const since = views.map(r => r.day).sort()[0] ?? null;
+      res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+      res.json({ app: q.data.app, views: views.reduce((a, r) => a + Number(r.count), 0), since });
+    }).catch(() => { res.setHeader('Cache-Control', 'no-store'); res.json({ app: q.data.app, views: 0, since: null }); });
+  });
+
+  // The counts, for the site's own admin server. Guarded by a shared key (STATS_KEY), never by anything a browser holds.
+  app.get('/v1/stats', (req, res, next) => {
+    const key = req.header('x-stats-key') ?? '';
+    if (!statsKey) { res.status(404).json({ error: 'not_configured' }); return; }
+    if (!key || !sameKey(key, statsKey)) { res.status(401).json({ error: 'unauthorized' }); return; }
+    const q = StatsQuery.safeParse(req.query); if (!q.success) { res.status(400).json({ error: 'invalid_request' }); return; }
+    db.events(q.data.app, q.data.days).then(rows => {
+      const series = daily(rows, q.data.days);
+      const sum = (f: (d: DayStat) => number) => series.reduce((a, d) => a + f(d), 0);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ app: q.data.app, days: q.data.days, totals: { views: sum(d => d.views), downloads: { ios: sum(d => d.downloads.ios), android: sum(d => d.downloads.android), total: sum(d => d.downloads.total) } }, series });
+    }).catch(next);
   });
 
   // Every /v1 route: validate the Supabase access token; identity comes only from the token.
