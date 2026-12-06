@@ -68,7 +68,8 @@ export function createApp({ verify, db, adminIds = new Set(), publicConfig, stat
   const app = express();
   app.disable('x-powered-by');
   app.use(helmet());
-  app.use(express.json({ limit: '512kb' }));
+  // text/plain is accepted too: a browser's beacon sends the counter's JSON that way, which needs no CORS preflight and survives a page that is navigating away.
+  app.use(express.json({ limit: '512kb', type: ['application/json', 'text/plain'] }));
 
   // Browser clients (website, admin page) send a Bearer token, never cookies, so open CORS is safe; auth is enforced per route.
   app.use((req, res, next) => {
@@ -105,7 +106,7 @@ export function createApp({ verify, db, adminIds = new Set(), publicConfig, stat
     db.events(q.data.app, 3650).then(rows => {
       const views = rows.filter(r => r.event === 'view');
       const since = views.map(r => r.day).sort()[0] ?? null;
-      res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+      res.setHeader('Cache-Control', 'public, max-age=5, stale-while-revalidate=30');
       const clicks = (e: EventId) => rows.filter(r => r.event === e).reduce((a, r) => a + Number(r.count), 0);
       const ios = clicks('download_ios'), android = clicks('download_android');
       res.json({ app: q.data.app, views: views.reduce((a, r) => a + Number(r.count), 0), downloads: { ios, android, total: ios + android }, since });

@@ -192,6 +192,8 @@ test('track: public, counts only, validated; stats need the shared key and retur
   const s = await boot();
   for (const event of ['view', 'view', 'download_ios', 'download_android', 'download_android']) assert.equal((await s.call('POST', '/v1/public/track', undefined, { app: 'velora', event })).status, 204);
   await s.call('POST', '/v1/public/track', undefined, { app: 'inku', event: 'view' });
+  const beacon = await fetch(s.base + '/v1/public/track', { method: 'POST', headers: { 'content-type': 'text/plain;charset=UTF-8' }, body: JSON.stringify({ app: 'velora', event: 'view' }) });
+  assert.equal(beacon.status, 204);                                                                // a beacon (text/plain) is counted too
   assert.equal((await s.call('POST', '/v1/public/track', undefined, { app: 'velora', event: 'purchase' })).status, 400);
   assert.equal((await s.call('POST', '/v1/public/track', undefined, { app: 'velora', event: 'view', ip: '1.2.3.4' })).status, 400);   // nothing extra is accepted
   assert.equal((await statsGet(s.base, '/v1/stats?app=velora')).status, 401);
@@ -200,11 +202,11 @@ test('track: public, counts only, validated; stats need the shared key and retur
   const r = await statsGet(s.base, '/v1/stats?app=velora&days=7', 'test-stats-key'); assert.equal(r.status, 200);
   const b: any = await r.json();
   assert.equal(b.series.length, 7);
-  assert.deepEqual(b.totals, { views: 2, downloads: { ios: 1, android: 2, total: 3 } });
-  assert.equal(b.series[6].views, 2); assert.equal(b.series[0].views, 0);                          // today last, earlier days zero
+  assert.deepEqual(b.totals, { views: 3, downloads: { ios: 1, android: 2, total: 3 } });
+  assert.equal(b.series[6].views, 3); assert.equal(b.series[0].views, 0);                          // today last, earlier days zero
   assert.equal((await statsGet(s.base, '/v1/stats?app=velora&days=500', 'test-stats-key')).status, 400);
   const pub = await s.call('GET', '/v1/public/counts?app=velora');                                  // public totals: no key, views only
-  assert.equal(pub.status, 200); assert.deepEqual(Object.keys(pub.body).sort(), ['app', 'downloads', 'since', 'views']); assert.equal(pub.body.views, 2); assert.deepEqual(pub.body.downloads, { ios: 1, android: 2, total: 3 });
+  assert.equal(pub.status, 200); assert.deepEqual(Object.keys(pub.body).sort(), ['app', 'downloads', 'since', 'views']); assert.equal(pub.body.views, 3); assert.deepEqual(pub.body.downloads, { ios: 1, android: 2, total: 3 });
   assert.equal((await s.call('GET', '/v1/public/counts?app=nope')).status, 400);
   s.close();
 });
