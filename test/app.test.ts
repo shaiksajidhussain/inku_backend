@@ -204,7 +204,7 @@ test('track: public, counts only, validated; stats need the shared key and retur
   assert.equal(b.series[6].views, 2); assert.equal(b.series[0].views, 0);                          // today last, earlier days zero
   assert.equal((await statsGet(s.base, '/v1/stats?app=velora&days=500', 'test-stats-key')).status, 400);
   const pub = await s.call('GET', '/v1/public/counts?app=velora');                                  // public totals: no key, views only
-  assert.equal(pub.status, 200); assert.deepEqual(Object.keys(pub.body).sort(), ['app', 'since', 'views']); assert.equal(pub.body.views, 2);
+  assert.equal(pub.status, 200); assert.deepEqual(Object.keys(pub.body).sort(), ['app', 'downloads', 'since', 'views']); assert.equal(pub.body.views, 2); assert.deepEqual(pub.body.downloads, { ios: 1, android: 2, total: 3 });
   assert.equal((await s.call('GET', '/v1/public/counts?app=nope')).status, 400);
   s.close();
 });

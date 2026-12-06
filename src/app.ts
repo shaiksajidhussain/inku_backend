@@ -106,7 +106,9 @@ export function createApp({ verify, db, adminIds = new Set(), publicConfig, stat
       const views = rows.filter(r => r.event === 'view');
       const since = views.map(r => r.day).sort()[0] ?? null;
       res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
-      res.json({ app: q.data.app, views: views.reduce((a, r) => a + Number(r.count), 0), since });
+      const clicks = (e: EventId) => rows.filter(r => r.event === e).reduce((a, r) => a + Number(r.count), 0);
+      const ios = clicks('download_ios'), android = clicks('download_android');
+      res.json({ app: q.data.app, views: views.reduce((a, r) => a + Number(r.count), 0), downloads: { ios, android, total: ios + android }, since });
     }).catch(() => { res.setHeader('Cache-Control', 'no-store'); res.json({ app: q.data.app, views: 0, since: null }); });
   });
 

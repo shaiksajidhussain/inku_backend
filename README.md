@@ -14,7 +14,7 @@ Optional account + sync for INKU. Express + TypeScript on Vercel, Supabase Auth 
 
 | GET | /v1/public/downloads[?app=inku\|velora] | public: `{ios?,android?}` each `{url(https),version,size?,sha256?,notes?}`; `app` defaults to `inku` |
 | POST | /v1/public/track | public: `{app:'inku'\|'velora', event:'view'\|'download_ios'\|'download_android'}` → 204. Daily counts only; nothing about the visitor is stored |
-| GET | /v1/public/counts[?app=velora] | public: `{app, views, since}` total page views since counting began |
+| GET | /v1/public/counts[?app=velora] | public: `{app, views, downloads:{ios,android,total}, since}` page views and download clicks since counting began |
 | GET | /v1/stats[?app=velora&days=30] | header `x-stats-key` = `STATS_KEY` env (for a site's own admin server, never a browser): `{totals, series:[{day,views,downloads}]}` |
 | GET | /v1/admin/me | `{id,admin}` |
 | PUT | /v1/admin/downloads[?app=inku\|velora] | admin only (`ADMIN_USER_IDS` env, comma-separated user ids); body as above |
